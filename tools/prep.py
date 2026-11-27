@@ -290,6 +290,9 @@ def main(argv=None) -> int:
 
     previous_list = load_manifest()
     previous = {entry["src"]: entry for entry in previous_list if "src" in entry}
+    # Served ids are content hashes, so they survive a source rename. Reusing the
+    # previous entry by id keeps width/height without needing to re-encode.
+    previous_by_id = {entry["id"]: entry for entry in previous_list if "id" in entry}
 
     sources = collect_sources()
     if not sources and previous_list and not args.allow_empty:
@@ -333,7 +336,7 @@ def main(argv=None) -> int:
             continue
         used_names[name] = digest
 
-        old = previous.get(rel, {})
+        old = previous.get(rel) or previous_by_id.get(name, {})
         entry = {
             "id": name,
             "src": rel,
@@ -421,6 +424,7 @@ def main(argv=None) -> int:
         referenced = {entry["file"] for entry in entries}
         referenced_thumbs = {entry["thumb"] for entry in entries}
         in_use = referenced | referenced_thumbs
+        stale_paths: set[str] = set()
         for rel, entry in previous.items():
             if rel in live_sources:
                 continue
@@ -432,6 +436,7 @@ def main(argv=None) -> int:
                     print(f"  prune {entry[key]}")
                     if not args.dry_run:
                         stale.unlink()
+                    stale_paths.add(entry[key])
                     pruned += 1
 
         for directory, keep in ((WEB_DIR, referenced), (THUMB_DIR, referenced_thumbs)):
@@ -439,11 +444,12 @@ def main(argv=None) -> int:
                 continue
             for path in directory.glob("*.jpg"):
                 rel_path = path.relative_to(ROOT).as_posix()
-                if rel_path not in keep:
-                    print(f"  prune orphan {rel_path}")
-                    if not args.dry_run:
-                        path.unlink()
-                    pruned += 1
+                if rel_path in keep or rel_path in stale_paths:
+                    continue
+                print(f"  prune orphan {rel_path}")
+                if not args.dry_run:
+                    path.unlink()
+                pruned += 1
 
     entries.sort(key=lambda entry: (taken_by_id.get(entry["id"], ""), entry["id"]))
     unchanged = sum(1 for entry in entries if entry["id"] not in pending_ids)

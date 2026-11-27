@@ -13,11 +13,16 @@ make prep      # encode new photos and regenerate photos.json
 make serve     # preview at http://localhost:8000 (must be HTTP, not file://)
 ```
 
-Underlying tool:
+Underlying tools:
 
 ```bash
 .venv/bin/python tools/prep.py [--force] [--prune] [--dry-run] [--allow-empty]
+.venv/bin/python tools/rename_by_time.py [DIR] [--apply] [--undo]
 ```
+
+`rename_by_time.py` prefixes source filenames with their EXIF capture time
+(`YYYYMMDD-HHMMSS-<name>`) so they sort in Finder. It is a one-off, user-run
+helper: it only renames, defaults to a dry run, and is idempotent.
 
 `.venv/` is gitignored and machine-local. If it is missing or its interpreter
 does not match the host (e.g. it was created on macOS and is now on Linux),
@@ -34,7 +39,8 @@ photos.json           GENERATED index (id, src, file, thumb, lat, lon, date, wid
 photos/web/*.jpg      GENERATED 1600px web copies (committed)
 photos/web/thumbs/    GENERATED 144px square markers (committed)
 photos/source/        originals (gitignored, not committed)
-tools/prep.py         the only script: EXIF -> web copies, thumbs, photos.json
+tools/prep.py         pipeline: EXIF -> web copies, thumbs, photos.json
+tools/rename_by_time.py  rename source originals to sort by capture time
 vendor/               vendored Leaflet 1.9.4 + Leaflet.markercluster 1.5.3
 ```
 
@@ -54,7 +60,8 @@ running the static files through Jekyll.
   package manager and no update process here.
 - **Do not edit `photos/source/`.** Those are the user's irreplaceable
   originals and are gitignored. They are never committed; the user keeps their
-  own backup.
+  own backup. `tools/rename_by_time.py` is the one thing that touches them, and
+  only renames (run by the user, never as part of prep).
 - **Only `photos/web/` and `photos.json` are committed** for the library.
   Adding a source photo means running `make prep` so the generated pair exists.
 - There is no build step, no `package.json`, and no bundler. Static files only.
@@ -156,6 +163,9 @@ to the vendored Leaflet 1.9.4 and must be re-checked if `vendor/` is updated.
 - Scans `photos/source/` recursively. Served copies are named
   `<capture-day>-<short hash>` from the source bytes, so a move or rename keeps
   the same name and adding photos never renumbers old ones.
+- Renaming a source changes its `src` but not its content-hash id, so
+  `prep.py --prune` after `tools/rename_by_time.py` keeps `width`/`height`
+  (reused by id) and drops removed sources. No `--force` needed.
 - If `photos/source/` is empty but `photos.json` has entries, it **refuses to
   wipe the manifest** unless `--allow-empty` is passed. This is intentional.
 - `--force` re-encodes everything (use after changing size/quality constants).
