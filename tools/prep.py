@@ -8,6 +8,10 @@ Photos are read from photos/source/ (any nesting depth, originals ignored by
 git). Served copies are written to photos/web/ and the map index to
 photos.json. Photos without GPS are listed in photos/skipped.txt.
 
+Served names are the capture day plus a short hash of the source bytes, e.g.
+2026-07-02-9f3a1c7d.jpg, so they sort chronologically in Finder and survive a
+move or rename of the original.
+
 Photos carry no captions or place names: the map shows the picture alone, so
 there is nothing to keep in sync as the library grows.
 """
@@ -15,12 +19,11 @@ there is nothing to keep in sync as the library grows.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
-import re
 import sys
-import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -69,17 +72,22 @@ THUMB_QUALITY = 72
 
 MTIME_SLACK = 1e-6
 
+# Hex characters of the source SHA-256 used in served filenames.
+HASH_LENGTH = 8
+
 
 # --------------------------------------------------------------------------- #
 # small helpers
 # --------------------------------------------------------------------------- #
 
 
-def slugify(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text)
-    text = text.encode("ascii", "ignore").decode("ascii")
-    text = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
-    return text or "photo"
+def short_hash(path: Path) -> str:
+    """Full SHA-256 of the source bytes; callers trim it to HASH_LENGTH."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def to_float(value):
@@ -131,15 +139,14 @@ def read_metadata(path: Path) -> dict:
         if not raw_date and exif:
             raw_date = exif.get(306)
 
-    date = None
+    taken = None
     if raw_date:
         try:
-            date = datetime.strptime(str(raw_date).strip()[:19], "%Y:%m:%d %H:%M:%S")
-            date = date.date().isoformat()
+            taken = datetime.strptime(str(raw_date).strip()[:19], "%Y:%m:%d %H:%M:%S")
         except ValueError:
-            date = None
+            taken = None
 
-    return {"lat": lat, "lon": lon, "date": date}
+    return {"lat": lat, "lon": lon, "taken": taken}
 
 
 def square_crop(image: Image.Image) -> Image.Image:
@@ -292,35 +299,17 @@ def main(argv=None) -> int:
             "photos/source, or pass --allow-empty if you really want an empty site."
         )
 
-    # Reuse existing output names so adding photos does not renumber old ones.
-    used_names: set[str] = set()
-    for entry in previous.values():
-        stem = Path(entry.get("file", "")).stem
-        if stem:
-            used_names.add(stem)
-
-    plan: list[tuple[Path, str, str]] = []
-    for source in sources:
-        rel = source.relative_to(SOURCE_DIR).as_posix()
-        old = previous.get(rel)
-        old_stem = Path(old.get("file", "")).stem if old else ""
-        if old_stem:
-            name = old_stem
-        else:
-            base = slugify(source.stem)
-            name = base
-            counter = 2
-            while name in used_names:
-                name = f"{base}-{counter}"
-                counter += 1
-        used_names.add(name)
-        plan.append((source, rel, name))
-
     skipped: list[tuple[str, str]] = []
     entries: list[dict] = []
     pending: list[tuple[Path, str, dict]] = []
+    taken_by_id: dict[str, str] = {}
 
-    for source, rel, name in plan:
+    # Served names are content-addressed: the capture day plus a short hash of
+    # the source bytes, so Finder sorts them in capture order and moving or
+    # renaming a source keeps the same name.
+    used_names: dict[str, str] = {}
+    for source in sources:
+        rel = source.relative_to(SOURCE_DIR).as_posix()
         try:
             meta = read_metadata(source)
         except Exception as exc:
@@ -331,9 +320,20 @@ def main(argv=None) -> int:
             skipped.append((rel, "no GPS coordinates in EXIF"))
             continue
 
-        output = WEB_DIR / f"{name}.jpg"
-        old = previous.get(rel, {})
+        taken = meta["taken"] or datetime.fromtimestamp(source.stat().st_mtime)
+        date = taken.date().isoformat()
+        digest = short_hash(source)
+        name = f"{date}-{digest[:HASH_LENGTH]}"
 
+        if name in used_names:
+            if used_names[name] == digest:
+                skipped.append((rel, "duplicate of an earlier photo"))
+            else:
+                skipped.append((rel, f"filename clash on {name}"))
+            continue
+        used_names[name] = digest
+
+        old = previous.get(rel, {})
         entry = {
             "id": name,
             "src": rel,
@@ -341,14 +341,15 @@ def main(argv=None) -> int:
             "thumb": f"photos/web/thumbs/{name}.jpg",
             "lat": meta["lat"],
             "lon": meta["lon"],
-            "date": meta["date"]
-            or datetime.fromtimestamp(source.stat().st_mtime).date().isoformat(),
+            "date": date,
         }
         if old.get("width") and old.get("height"):
             entry["width"] = old["width"]
             entry["height"] = old["height"]
         entries.append(entry)
+        taken_by_id[name] = taken.isoformat()
 
+        output = WEB_DIR / f"{name}.jpg"
         thumbnail = THUMB_DIR / f"{name}.jpg"
         source_mtime = source.stat().st_mtime - MTIME_SLACK
         fresh = all(
@@ -417,19 +418,22 @@ def main(argv=None) -> int:
 
     if args.prune:
         live_sources = {entry["src"] for entry in entries}
+        referenced = {entry["file"] for entry in entries}
+        referenced_thumbs = {entry["thumb"] for entry in entries}
+        in_use = referenced | referenced_thumbs
         for rel, entry in previous.items():
             if rel in live_sources:
                 continue
             for key in ("file", "thumb"):
-                stale = ROOT / entry.get(key, "")
-                if key in entry and stale.exists():
+                if key not in entry or entry[key] in in_use:
+                    continue
+                stale = ROOT / entry[key]
+                if stale.exists():
                     print(f"  prune {entry[key]}")
                     if not args.dry_run:
                         stale.unlink()
                     pruned += 1
 
-        referenced = {entry["file"] for entry in entries}
-        referenced_thumbs = {entry["thumb"] for entry in entries}
         for directory, keep in ((WEB_DIR, referenced), (THUMB_DIR, referenced_thumbs)):
             if not directory.exists():
                 continue
@@ -441,7 +445,7 @@ def main(argv=None) -> int:
                         path.unlink()
                     pruned += 1
 
-    entries.sort(key=lambda entry: (entry.get("date") or "", entry["id"]))
+    entries.sort(key=lambda entry: (taken_by_id.get(entry["id"], ""), entry["id"]))
     unchanged = sum(1 for entry in entries if entry["id"] not in pending_ids)
 
     if args.dry_run:

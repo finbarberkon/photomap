@@ -153,13 +153,14 @@ to the vendored Leaflet 1.9.4 and must be re-checked if `vendor/` is updated.
 
 ## `make prep` behaviour worth knowing
 
-- Scans `photos/source/` recursively; reuses previous output names so new
-  photos don't renumber old ones.
+- Scans `photos/source/` recursively. Served copies are named
+  `<capture-day>-<short hash>` from the source bytes, so a move or rename keeps
+  the same name and adding photos never renumbers old ones.
 - If `photos/source/` is empty but `photos.json` has entries, it **refuses to
   wipe the manifest** unless `--allow-empty` is passed. This is intentional.
 - `--force` re-encodes everything (use after changing size/quality constants).
-- `--prune` deletes web copies and manifest entries whose source is gone. A
-  moved/renamed source looks like a new photo, so run `--prune` after one.
+- `--prune` deletes web copies and manifest entries whose source is gone,
+  including orphans left by an earlier naming scheme.
 - `--dry-run` reports without writing.
 - Photos without GPS land in `photos/skipped.txt` (also gitignored) rather than
   disappearing silently.
@@ -172,8 +173,8 @@ paths:
 - For `tools/prep.py`: run `.venv/bin/python tools/prep.py --dry-run` first,
   then `make prep`, and confirm the counts and `photos.json` output.
 - For the front end: `make serve` and check `http://localhost:8000`, including
-  `` /#<id> `` deep links (e.g. `/#img-1620`), clicking a marker to open the
-  viewer, and Esc/click-to-close. An empty map with a status message usually
+  `` /#<id> `` deep links (e.g. `/#2026-07-02-9f3a1c7d`), clicking a marker to
+  open the viewer, and Esc/click-to-close. An empty map with a status message usually
   means `photos.json` was fetched over `file://` instead of HTTP.
 
 Report what you actually ran and its result before claiming completion.

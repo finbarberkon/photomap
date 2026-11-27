@@ -59,9 +59,11 @@ Size and quality live at the top of `tools/prep.py` (`MAX_EDGE`,
 Photos have no captions or place names: the viewer shows the picture and the
 date it was taken, and nothing else to keep in sync as the library grows.
 
-Moving or renaming a source file makes it look like a new photo on the next run
-(it gets a new entry and web copy). Run `--prune` afterwards to remove the old
-copy.
+Served copies are named `<capture-day>-<short hash>` (for example
+`2026-07-02-9f3a1c7d.jpg`), so they sort chronologically in Finder. The hash
+comes from the source bytes, so moving or renaming an original keeps the same
+served name, while editing one gives it a new name. Run `--prune` to drop copies
+whose source is gone.
 
 ### What gets committed
 
@@ -85,5 +87,5 @@ vendor/               Leaflet 1.9.4 + Leaflet.markercluster 1.5.3
 ```
 
 Map tiles are Esri's World Topographic Map (no API key): coloured terrain with
-blue water and labels. Each photo also has a linkable address: `/#img-1620`
-opens that photo directly.
+blue water and labels. Each photo also has a linkable address, for example
+`/#2026-07-02-9f3a1c7d`, which opens that photo directly.
